@@ -622,14 +622,25 @@ function esc(s){
 function initials(name){
   return String(name || "?").split(" ").filter(Boolean).slice(0,2).map(function(w){ return w[0].toUpperCase(); }).join("");
 }
+/* ---------------- shop clock (Africa/Accra) ----------------
+   Ghana runs on GMT+0 all year with no daylight saving, so the shop day is
+   pinned here. Every day key, daily report and date shown uses this instead of
+   the device clock, so a phone or tablet on another timezone still counts the
+   same shop day. */
+var ACCRA_TZ = "Africa/Accra";
+var ACCRA_OFFSET_MS = 0;
+function accraDayStart(ts){
+  var d = new Date(Number(ts) + ACCRA_OFFSET_MS);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - ACCRA_OFFSET_MS;
+}
 function fmtDate(ts){
   var d = new Date(ts);
-  var day = d.toLocaleDateString("en-GB", { day:"2-digit", month:"short" });
-  var time = d.toLocaleTimeString("en-GB", { hour:"2-digit", minute:"2-digit" });
+  var day = d.toLocaleDateString("en-GB", { day:"2-digit", month:"short", timeZone: ACCRA_TZ });
+  var time = d.toLocaleTimeString("en-GB", { hour:"2-digit", minute:"2-digit", timeZone: ACCRA_TZ });
   return day + " · " + time;
 }
 function fmtDay(ts){
-  return new Date(ts).toLocaleDateString("en-GB", { day:"2-digit", month:"short", year:"numeric" });
+  return new Date(ts).toLocaleDateString("en-GB", { day:"2-digit", month:"short", year:"numeric", timeZone: ACCRA_TZ });
 }
 function isAdmin(){ return state.session && state.session.role === "admin"; }
 
@@ -969,9 +980,7 @@ function makeSale(specs, opts){
 function buildDemoSales(s, products, rate){
   var out = [];
   DEMO_SALES.forEach(function(demo){
-    var d = new Date();
-    d.setHours(demo.h, 15, 0, 0);
-    d.setDate(d.getDate() - demo.d);
+    var d = new Date(accraDayStart(Date.now()) - demo.d * 86400000 + demo.h * 3600000 + 15 * 60000);
     var specs = demo.items.map(function(pair){
       var p = null;
       for(var i = 0; i < products.length; i++){ if(products[i].id === pair[0]){ p = products[i]; break; } }
@@ -1011,8 +1020,7 @@ function metrics(){
   var stockCost = round2(state.products.reduce(function(s, p){ return s + productCostGhs(p) * p.stock; }, 0));
   var stockRetail = round2(state.products.reduce(function(s, p){ return s + productGhs(p) * p.stock; }, 0));
 
-  var t0 = new Date(); t0.setHours(0,0,0,0);
-  var todaySales = sales.filter(function(x){ return x.at >= t0.getTime(); });
+  var todaySales = sales.filter(function(x){ return dayKey(x.at) === todayKey(); });
   var todayTotal = round2(todaySales.reduce(function(s, x){ return s + x.total; }, 0));
   var todayProfit = round2(todaySales.reduce(function(s, x){ return s + x.profit; }, 0));
   var todayItems = todaySales.reduce(function(s, x){
@@ -1023,12 +1031,11 @@ function metrics(){
 
   var series = [];
   for(var i = 6; i >= 0; i--){
-    var d = new Date(); d.setHours(0,0,0,0); d.setDate(d.getDate() - i);
-    var start = d.getTime(), end = start + 86400000;
+    var start = accraDayStart(Date.now()) - i * 86400000, end = start + 86400000;
     var total = round2(sales.filter(function(x){ return x.at >= start && x.at < end; })
       .reduce(function(s, x){ return s + x.total; }, 0));
     series.push({
-      label: i === 0 ? "Today" : d.toLocaleDateString("en-GB", { weekday:"short" }),
+      label: i === 0 ? "Today" : new Date(start).toLocaleDateString("en-GB", { weekday:"short", timeZone: ACCRA_TZ }),
       total: total,
       today: i === 0
     });
@@ -2332,19 +2339,18 @@ function resetSalesFilter(){
 
 /* ---------------- daily report (till close) ---------------- */
 function dayKey(ts){
-  var d = new Date(ts);
-  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  var d = new Date(Number(ts) + ACCRA_OFFSET_MS);
+  return d.getUTCFullYear() + "-" + String(d.getUTCMonth() + 1).padStart(2, "0") + "-" + String(d.getUTCDate()).padStart(2, "0");
 }
 function todayKey(){ return dayKey(Date.now()); }
 function dayBounds(key){
   var parts = String(key).split("-");
-  var d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]), 0, 0, 0, 0);
-  var start = d.getTime();
+  var start = Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]), 0, 0, 0, 0) - ACCRA_OFFSET_MS;
   return [start, start + 86400000];
 }
 function dayTitle(key){
   return new Date(dayBounds(key)[0]).toLocaleDateString("en-GB",
-    { weekday:"long", day:"2-digit", month:"long", year:"numeric" });
+    { weekday:"long", day:"2-digit", month:"long", year:"numeric", timeZone: ACCRA_TZ });
 }
 
 function tallySales(todays){
@@ -2458,7 +2464,7 @@ function openDailyReport(key){
   var report =
     '<div class="shop"><h3>BLUEKART GH</h3><p>Daily sales report · Accra</p></div>' +
     '<div class="meta"><span>' + esc(dayTitle(key)) + '</span>' +
-      '<span>Printed ' + new Date().toLocaleTimeString("en-GB", { hour:"2-digit", minute:"2-digit" }) + '</span></div>' +
+      '<span>Printed ' + new Date().toLocaleTimeString("en-GB", { hour:"2-digit", minute:"2-digit", timeZone: ACCRA_TZ }) + '</span></div>' +
     '<div class="rsum">' + payRows + '</div>' +
     '<h4>Day summary</h4>' +
     '<div class="rsum">' + soldRows + '</div>' +
@@ -2775,7 +2781,7 @@ function reportSales(){
   return state.sales.filter(function(s){ return s.at >= start && s.at < end; });
 }
 function shortDay(key){
-  return new Date(dayBounds(key)[0]).toLocaleDateString("en-GB", { day:"2-digit", month:"short", year:"numeric" });
+  return new Date(dayBounds(key)[0]).toLocaleDateString("en-GB", { day:"2-digit", month:"short", year:"numeric", timeZone: ACCRA_TZ });
 }
 function reportRangeText(){
   if(!reportRangeOn()) return "All records";
@@ -2798,9 +2804,9 @@ function applyReportRange(from, to, type){
 function setReportPreset(kind, type){
   var from = "", to = todayKey();
   if(kind === "today"){ from = todayKey(); }
-  else if(kind === "week"){ var d = new Date(); d.setDate(d.getDate() - 6); from = dayKey(d.getTime()); }
-  else if(kind === "month30"){ var d2 = new Date(); d2.setDate(d2.getDate() - 29); from = dayKey(d2.getTime()); }
-  else if(kind === "month"){ var d3 = new Date(); d3.setDate(1); from = dayKey(d3.getTime()); }
+  else if(kind === "week"){ from = dayKey(Date.now() - 6 * 86400000); }
+  else if(kind === "month30"){ from = dayKey(Date.now() - 29 * 86400000); }
+  else if(kind === "month"){ from = todayKey().slice(0, 8) + "01"; }
   else { from = ""; to = ""; }
   REPORT_RANGE.from = from;
   REPORT_RANGE.to = to;
@@ -2858,8 +2864,8 @@ function reportsView(){
 }
 
 function reportStamp(){
-  return new Date().toLocaleDateString("en-GB", { day:"2-digit", month:"short", year:"numeric" }) +
-    " · " + new Date().toLocaleTimeString("en-GB", { hour:"2-digit", minute:"2-digit" });
+  return new Date().toLocaleDateString("en-GB", { day:"2-digit", month:"short", year:"numeric", timeZone: ACCRA_TZ }) +
+    " · " + new Date().toLocaleTimeString("en-GB", { hour:"2-digit", minute:"2-digit", timeZone: ACCRA_TZ });
 }
 function reportHead(title, sub, noRange){
   var n = reportSales().length;
@@ -3185,6 +3191,7 @@ window.printReceipt = printReceipt;
 window.clearSales = clearSales;
 window.openDailyReport = openDailyReport;
 window.todayKey = todayKey;
+window.dayKey = dayKey;
 window.setCustomer = setCustomer;
 window.setDiscountType = setDiscountType;
 window.setDiscountValue = setDiscountValue;
