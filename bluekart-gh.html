@@ -826,7 +826,7 @@ function doLogin(ev){
     if(ACCOUNTS[i].username === u && ACCOUNTS[i].pin === pin) acc = ACCOUNTS[i];
   }
   if(!acc){
-    loginError("Those details do not match an account. Try attendant / 1234 or admin / 9999.");
+    loginError("Those details do not match an account. Ask your shop administrator if you need access.");
     return;
   }
   state.session = { username: acc.username, role: acc.role, name: acc.name, title: acc.title };
@@ -925,7 +925,7 @@ function loginView(){
     return '<button class="acct" onclick="fillLogin(\'' + a.username + '\')">' +
       '<span class="pill">' + (a.role === "admin" ? "Administrator" : "Shop attendant") + '</span>' +
       '<strong>' + a.username + '</strong>' +
-      '<span class="pin">PIN ' + a.pin + '</span>' +
+      '<span class="pin">Tap to use this account</span>' +
     '</button>';
   }).join("");
 
