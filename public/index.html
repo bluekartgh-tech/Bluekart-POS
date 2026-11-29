@@ -337,6 +337,17 @@
   .histrow:last-child{border-bottom:0}
   .histrow span{color:var(--muted)}
 
+  /* reports */
+  .repgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:12px}
+  .repcard{
+    text-align:left;background:#f8fbff;border:1px solid var(--line);border-radius:14px;padding:15px;
+    display:flex;flex-direction:column;gap:6px;transition:.15s ease;
+  }
+  .repcard:hover{border-color:#a9c6f5;background:#fff;box-shadow:var(--shadow);transform:translateY(-2px)}
+  .repcard strong{font-size:14px;letter-spacing:-.2px;color:var(--ink)}
+  .repcard span{font-size:12.5px;color:var(--muted);line-height:1.5}
+  .repcard em{font-size:11.5px;font-weight:700;color:var(--blue-2);font-style:normal;margin-top:2px}
+
   /* modal */
   #modal .overlay{
     position:fixed;inset:0;background:rgba(7,20,45,.55);backdrop-filter:blur(3px);
@@ -505,11 +516,26 @@
 var STORE_KEY = "bluekart.gh.v1";
 var LOW_STOCK = 10;
 
-/* Fixed accounts — no sign up. */
-var ACCOUNTS = [
-  { username:"attendant", pin:"1234", role:"attendant", name:"Ama Mensah", title:"Shop attendant" },
-  { username:"admin", pin:"9999", role:"admin", name:"Kwame Boateng", title:"Administrator" }
+/* Starter staff accounts. The administrator manages these inside the app:
+   add attendants, reset PINs and edit their own profile. */
+var SEED_STAFF = [
+  { id:"u1", username:"attendant", pin:"1234", role:"attendant", name:"Ama Mensah", title:"Shop attendant", active:true },
+  { id:"u2", username:"admin", pin:"9999", role:"admin", name:"Kwame Boateng", title:"Administrator", active:true }
 ];
+
+function seedStaff(){
+  return SEED_STAFF.map(function(a){
+    return { id:a.id, username:a.username, pin:a.pin, role:a.role, name:a.name, title:a.title, active:a.active !== false };
+  });
+}
+function slugUser(v){
+  return String(v || "").toLowerCase().replace(/[^a-z0-9._-]/g, "");
+}
+function findStaff(id){
+  var out = null;
+  (state.staff || []).forEach(function(u){ if(u.id === id) out = u; });
+  return out;
+}
 
 /* Seeded shop stock: [name, sku, category, cost USD, selling USD, stock] */
 var SEED = [
@@ -635,6 +661,7 @@ function loadState(){
     rateHistory: [{ rate: rate, prev: null, at: Date.now(), note: "Opening rate" }],
     products: products,
     customers: customers,
+    staff: seedStaff(),
     customerId: null,
     discount: { type: "percent", value: 0 },
     custSearch: "", cseq: customers.length,
@@ -738,6 +765,7 @@ function mergeShared(local, remote){
     .sort(function(x, y){ return (x.at || 0) - (y.at || 0); });
   out.customers = unionBy(newer.customers || [], older.customers || [], function(c){ return c.id || c.name; });
   out.products = unionBy(newer.products || [], older.products || [], function(p){ return p.id || p.sku; });
+  out.staff = unionBy(newer.staff || [], older.staff || [], function(u){ return u.id || u.username; });
   out.rateHistory = unionBy(newer.rateHistory || [], older.rateHistory || [], function(r){ return r.at; });
   out.updatedAt = Math.max(aAt, bAt);
   return out;
@@ -748,9 +776,10 @@ function fillDefaults(s){
     rate:15.6, roundTo:0.01, rateHistory:[], products:[], sales:[], cart:[],
     customers:[], customerId:null, discount:{ type:"percent", value:0 },
     custSearch:"", cseq:0, tendered:0, payment:"Cash", view:"dashboard", session:null,
-    seq:18, receiptSeq:1000, search:"", invSearch:"", category:"All", updatedAt:0
+    seq:18, receiptSeq:1000, search:"", invSearch:"", category:"All", staff:[], updatedAt:0
   };
   for(var k in base){ if(!(k in s)) s[k] = base[k]; }
+  if(!s.staff || !s.staff.length) s.staff = seedStaff();
   return s;
 }
 
@@ -910,6 +939,8 @@ function makeSale(specs, opts){
     no: nextReceipt(),
     at: opts.at || Date.now(),
     cashier: opts.cashier || (state.session ? state.session.name : "Shop attendant"),
+    cashierUser: opts.cashierUser || (state.session ? state.session.username : ""),
+    cashierRole: opts.cashierRole || (state.session ? state.session.role : ""),
     payment: opts.payment || "Cash",
     rate: rate,
     items: items,
@@ -950,6 +981,8 @@ function buildDemoSales(s, products, rate){
       at: d.getTime(),
       payment: demo.pay,
       cashier: "Ama Mensah",
+      cashierUser: "attendant",
+      cashierRole: "attendant",
       rate: rate,
       customer: cust,
       tendered: null
@@ -1037,14 +1070,16 @@ function doLogin(ev){
   var u = (document.getElementById("loginUser").value || "").trim().toLowerCase();
   var pin = (document.getElementById("loginPin").value || "").trim();
   var acc = null;
-  for(var i = 0; i < ACCOUNTS.length; i++){
-    if(ACCOUNTS[i].username === u && ACCOUNTS[i].pin === pin) acc = ACCOUNTS[i];
+  for(var i = 0; i < state.staff.length; i++){
+    var st = state.staff[i];
+    if(st.active === false) continue;
+    if(st.username === u && st.pin === pin) acc = st;
   }
   if(!acc){
     loginError("Those details do not match an account. Ask your shop administrator if you need access.");
     return;
   }
-  state.session = { username: acc.username, role: acc.role, name: acc.name, title: acc.title };
+  state.session = { id: acc.id, username: acc.username, role: acc.role, name: acc.name, title: acc.title };
   state.view = "dashboard";
   state.cart = [];
   state.tendered = 0;
@@ -1063,8 +1098,8 @@ function logout(){
 
 /* ---------------- rendering ---------------- */
 function go(view){
-  if(view === "pricing" && !isAdmin()){
-    toast("Only the administrator can change prices.", true);
+  if((view === "pricing" || view === "reports" || view === "staff") && !isAdmin()){
+    toast("Only the administrator can open that page.", true);
     return;
   }
   state.view = view;
@@ -1101,7 +1136,11 @@ function shell(){
     ["customers", "Customers", "👥"],
     ["sales", "Sales", "🧾"]
   ];
-  if(s.role === "admin") nav.push(["pricing", "Pricing", "💱"]);
+  if(s.role === "admin"){
+    nav.push(["reports", "Reports", "📊"]);
+    nav.push(["pricing", "Pricing", "💱"]);
+    nav.push(["staff", "Staff", "👤"]);
+  }
 
   var navHtml = nav.map(function(item){
     var active = state.view === item[0] ? " active" : "";
@@ -1137,11 +1176,12 @@ function shell(){
 
 /* ---------------- login view ---------------- */
 function loginView(){
-  var tiles = ACCOUNTS.map(function(a){
-    return '<button class="acct" onclick="fillLogin(\'' + a.username + '\')">' +
+  var staff = (state.staff || []).filter(function(a){ return a.active !== false; });
+  var tiles = staff.map(function(a){
+    return '<button class="acct" onclick="fillLogin(\'' + esc(a.username) + '\')">' +
       '<span class="pill">' + (a.role === "admin" ? "Administrator" : "Shop attendant") + '</span>' +
-      '<strong>' + a.username + '</strong>' +
-      '<span class="pin">Tap to use this account</span>' +
+      '<strong>' + esc(a.username) + '</strong>' +
+      '<span class="pin">' + esc(a.name) + '</span>' +
     '</button>';
   }).join("");
 
@@ -1174,7 +1214,7 @@ function loginView(){
           '</div>' +
           '<button class="btn primary wide" type="submit">Sign in to BlueKart Gh</button>' +
         '</form>' +
-        '<p class="login-note">Accounts are fixed by the shop. No new accounts can be created.</p>' +
+        '<p class="login-note">Accounts and PINs are managed by the shop administrator inside the app.</p>' +
       '</div>' +
     '</div>' +
   '</div>';
@@ -1225,7 +1265,7 @@ function dashboardView(){
     return '<tr>' +
       '<td class="b">' + esc(sale.no) + '</td>' +
       '<td>' + fmtDate(sale.at) + '</td>' +
-      '<td class="hide-sm">' + esc(sale.cashier) + '</td>' +
+      '<td>' + esc(sale.cashier) + (sale.cashierUser ? '<div class="smallnote">@' + esc(sale.cashierUser) + '</div>' : '') + '</td>' +
       '<td class="hide-sm"><span class="pillx muted">' + esc(sale.payment) + '</span></td>' +
       '<td class="num b">' + fmtGhs(sale.total) + '</td>' +
       '<td class="num">' + (isAdmin() ? '<span class="pos">' + fmtGhs(sale.profit) + '</span>' : '—') + '</td>' +
@@ -2168,7 +2208,7 @@ function salesView(){
     return '<tr>' +
       '<td class="b">' + esc(sale.no) + '</td>' +
       '<td>' + fmtDate(sale.at) + '</td>' +
-      '<td class="hide-sm">' + esc(sale.cashier) + '</td>' +
+      '<td>' + esc(sale.cashier) + (sale.cashierUser ? '<div class="smallnote">@' + esc(sale.cashierUser) + '</div>' : '') + '</td>' +
       '<td class="hide-sm"><span class="pillx muted">' + esc(sale.payment) + '</span></td>' +
       '<td class="hide-sm">' + (sale.customer ? esc(sale.customer.name) : '<span style="color:#94a3b8">Walk-in</span>') + '</td>' +
       '<td class="num">' + items + '</td>' +
@@ -2195,7 +2235,7 @@ function salesView(){
         '</div>' +
       '</div>' +
       '<div class="tablewrap"><table class="data">' +
-        '<thead><tr><th>Receipt</th><th>When</th><th class="hide-sm">Cashier</th><th class="hide-sm">Paid with</th><th class="hide-sm">Customer</th><th class="num">Items</th><th class="num">Total</th>' +
+        '<thead><tr><th>Receipt</th><th>When</th><th>Sold by</th><th class="hide-sm">Paid with</th><th class="hide-sm">Customer</th><th class="num">Items</th><th class="num">Total</th>' +
         (isAdmin() ? '<th class="num">Profit</th>' : '') + '<th></th></tr></thead>' +
         '<tbody>' + (rows || '<tr><td colspan="8"><div class="empty">No sales yet. Open <b>Sell</b> to make the first one.</div></td></tr>') + '</tbody>' +
       '</table></div>' +
@@ -2262,8 +2302,21 @@ function dailyFigures(key){
   var top = Object.keys(byProduct).map(function(k){ return byProduct[k]; })
     .sort(function(a, b2){ return b2.qty - a.qty; });
 
+  var bySeller = {};
+  todays.forEach(function(sale){
+    var key = sale.cashierUser || sale.cashier || "unknown";
+    if(!bySeller[key]) bySeller[key] = { name: sale.cashier || key, user: sale.cashierUser || "", count:0, items:0, total:0, profit:0 };
+    var b3 = bySeller[key];
+    b3.count++;
+    b3.items += sale.items.reduce(function(a, i){ return a + i.qty; }, 0);
+    b3.total = round2(b3.total + sale.total);
+    b3.profit = round2(b3.profit + (sale.profit || 0));
+  });
+  var sellers = Object.keys(bySeller).map(function(k){ return bySeller[k]; })
+    .sort(function(a, b4){ return b4.total - a.total; });
+
   return {
-    sales: todays, count: todays.length, items: items,
+    sales: todays, count: todays.length, items: items, sellers: sellers,
     total: total, cost: cost, profit: round2(total - cost),
     margin: total > 0 ? ((total - cost) / total) * 100 : 0,
     pay: pay, payCount: payCount, top: top,
@@ -2316,6 +2369,16 @@ function openDailyReport(key){
     '</tr>';
   }).join("") : '<tr><td colspan="' + (admin ? 5 : 4) + '"><div class="empty" style="padding:14px">No sales recorded on this date.</div></td></tr>';
 
+  var sellerRows = f.sellers.length ? f.sellers.map(function(st){
+    return '<tr>' +
+      '<td>' + esc(st.name) + (st.user ? '<div class="smallnote">@' + esc(st.user) + '</div>' : '') + '</td>' +
+      '<td class="num">' + st.count + '</td>' +
+      '<td class="num">' + st.items + '</td>' +
+      '<td class="num">' + fmtGhsPlain(st.total) + '</td>' +
+      (admin ? '<td class="num">' + fmtGhsPlain(st.profit) + '</td>' : '') +
+    '</tr>';
+  }).join("") : '<tr><td colspan="' + (admin ? 5 : 4) + '"><div class="empty" style="padding:14px">No sales from staff on this date.</div></td></tr>';
+
   var report =
     '<div class="shop"><h3>BLUEKART GH</h3><p>Daily sales report · Accra</p></div>' +
     '<div class="meta"><span>' + esc(dayTitle(key)) + '</span>' +
@@ -2326,6 +2389,9 @@ function openDailyReport(key){
     '<h4>Top sellers' + (key === todayKey() ? ' today' : '') + '</h4>' +
     '<table><thead><tr><th>#</th><th>Item</th><th class="num">Units</th><th class="num">Amount</th>' +
       (admin ? '<th class="num">Profit</th>' : '') + '</tr></thead><tbody>' + topRows + '</tbody></table>' +
+    '<h4>Sold by</h4>' +
+    '<table><thead><tr><th>Staff</th><th class="num">Sales</th><th class="num">Items</th><th class="num">Amount</th>' +
+      (admin ? '<th class="num">Profit</th>' : '') + '</tr></thead><tbody>' + sellerRows + '</tbody></table>' +
     '<div class="signrow"><div>Till closed by</div><div>Cash counted</div><div>Signature</div></div>' +
     '<div class="stamp">BlueKart Gh · Inventory &amp; Point of Sale · generated by BlueKart POS</div>';
 
@@ -2403,6 +2469,464 @@ function toast(msg, isError){
   }, isError ? 3600 : 2600);
 }
 
+/* ---------------- staff & access ---------------- */
+function newStaffId(){
+  var max = 0;
+  (state.staff || []).forEach(function(u){
+    var n = parseInt(String(u.id || "").replace(/\D/g, ""), 10);
+    if(n > max) max = n;
+  });
+  return "u" + (max + 1);
+}
+
+function sessionStaffId(){
+  var s = state.session;
+  if(!s) return "";
+  if(s.id && findStaff(s.id)) return s.id;
+  var hit = null;
+  (state.staff || []).forEach(function(u){ if(u.username === s.username) hit = u; });
+  if(hit){ s.id = hit.id; return hit.id; }
+  return "";
+}
+
+function salesByStaff(){
+  var by = {};
+  state.sales.forEach(function(sale){
+    var key = sale.cashierUser || sale.cashier || "unknown";
+    if(!by[key]) by[key] = { name: sale.cashier || key, user: sale.cashierUser || "", count:0, total:0, profit:0, items:0, last:0 };
+    var b = by[key];
+    b.count++;
+    b.items += sale.items.reduce(function(a, i){ return a + i.qty; }, 0);
+    b.total = round2(b.total + sale.total);
+    b.profit = round2(b.profit + (sale.profit || 0));
+    if((sale.at || 0) > b.last) b.last = sale.at || 0;
+  });
+  return by;
+}
+
+function staffView(){
+  var totals = salesByStaff();
+  var admin = isAdmin();
+  var rows = (state.staff || []).map(function(u){
+    var t = totals[u.username] || { count:0, total:0, profit:0 };
+    var isMe = state.session && state.session.id === u.id;
+    return '<tr>' +
+      '<td><div class="prod-cell"><div class="thumb">' + esc(initials(u.name)) + '</div>' +
+        '<div><strong>' + esc(u.name) + (isMe ? ' <span class="pillx muted">you</span>' : '') + '</strong>' +
+        '<span>@' + esc(u.username) + '</span></div></div></td>' +
+      '<td><span class="pillx ' + (u.role === "admin" ? "ok" : "muted") + '">' +
+        (u.role === "admin" ? "Administrator" : "Shop attendant") + '</span></td>' +
+      '<td><span class="pillx ' + (u.active === false ? "out" : "ok") + '">' +
+        (u.active === false ? "No access" : "Can sign in") + '</span></td>' +
+      '<td class="num">' + t.count + '</td>' +
+      '<td class="num b">' + fmtGhs(t.total) + '</td>' +
+      '<td class="num">' + fmtGhs(t.profit) + '</td>' +
+      '<td class="num" style="white-space:nowrap">' +
+        '<button class="btn sm" onclick="openStaffModal(\'' + u.id + '\')">Edit</button> ' +
+        '<button class="btn sm" onclick="openPinReset(\'' + u.id + '\')">Reset PIN</button>' +
+      '</td>' +
+    '</tr>';
+  }).join("");
+
+  var active = (state.staff || []).filter(function(u){ return u.active !== false; }).length;
+  var admins = (state.staff || []).filter(function(u){ return u.role === "admin" && u.active !== false; }).length;
+
+  var html =
+    '<section class="kpis three">' +
+      kpiCard("Staff accounts", (state.staff || []).length, active + " can sign in") +
+      kpiCard("Administrators", admins, "Full access to prices and reports") +
+      kpiCard("Signed in as", esc(state.session ? state.session.username : ""), "Edit your own name or PIN") +
+    '</section>' +
+    '<section class="card">' +
+      '<div class="card-head"><h3>Staff &amp; access</h3>' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+          '<button class="btn sm" onclick="openStaffModal()">+ Add attendant</button>' +
+          '<button class="btn sm primary" onclick="openStaffModal(\'' + sessionStaffId() + '\')">Edit my profile</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="tablewrap"><table class="data">' +
+        '<thead><tr><th>Person</th><th>Role</th><th>Access</th><th class="num">Sales</th><th class="num">Amount</th><th class="num">Profit</th><th></th></tr></thead>' +
+        '<tbody>' + rows + '</tbody>' +
+      '</table></div>' +
+    '</section>' +
+    '<p class="smallnote" style="margin-top:14px">A new attendant can sign in on any phone or tablet straight away. Every sale keeps the name of the person who made it, and “Reset PIN” gives a person a new password without touching anything else.</p>';
+
+  return {
+    title: "Staff",
+    sub: "Add attendants, reset PINs and change your own profile.",
+    html: html
+  };
+}
+
+function openStaffModal(id){
+  if(!isAdmin()){ toast("Only the administrator can manage staff.", true); return; }
+  var u = id ? findStaff(id) : null;
+  var isSelf = u && state.session && u.id === state.session.id;
+  var roleOpts =
+    '<option value="attendant"' + (!u || u.role === "attendant" ? " selected" : "") + '>Shop attendant</option>' +
+    '<option value="admin"' + (u && u.role === "admin" ? " selected" : "") + '>Administrator</option>';
+
+  openModal(
+    '<div class="modal-head"><div><h3>' + (u ? (isSelf ? "Your profile" : "Edit " + esc(u.name)) : "Add attendant") + '</h3>' +
+      '<p>' + (u ? "Changes show on every device in the shop." : "Give the new attendant a username and a PIN.") + '</p></div>' +
+      '<button class="xbtn" onclick="closeModal()">✕</button></div>' +
+    '<form onsubmit="saveStaff(event,' + (u ? "'" + u.id + "'" : "null") + ')">' +
+      '<div class="formgrid">' +
+        '<div class="field full"><label>Full name</label><input id="stName" value="' + esc(u ? u.name : "") + '" placeholder="e.g. Ama Mensah" required></div>' +
+        '<div class="field"><label>Username (no spaces)</label><input id="stUser" value="' + esc(u ? u.username : "") + '" placeholder="e.g. ama" autocapitalize="none" required></div>' +
+        '<div class="field"><label>PIN (4–8 numbers)</label><input id="stPin" value="' + esc(u ? u.pin : "") + '" inputmode="numeric" placeholder="••••" required></div>' +
+        '<div class="field"><label>Title</label><input id="stTitle" value="' + esc(u ? u.title : "Shop attendant") + '" placeholder="Shop attendant"></div>' +
+        '<div class="field"><label>Role</label><select id="stRole"' + (isSelf ? ' disabled' : '') + '>' + roleOpts + '</select></div>' +
+        '<div class="field full"><label style="display:flex;gap:8px;align-items:center;font-weight:600">' +
+          '<input type="checkbox" id="stActive" style="width:auto"' + (!u || u.active !== false ? ' checked' : '') + '> Can sign in' +
+        '</label></div>' +
+      '</div>' +
+      '<div class="modal-actions">' +
+        '<button type="button" class="btn" onclick="closeModal()">Cancel</button>' +
+        '<button type="submit" class="btn primary">' + (u ? "Save changes" : "Add attendant") + '</button>' +
+      '</div>' +
+    '</form>'
+  );
+}
+
+function saveStaff(ev, id){
+  ev.preventDefault();
+  if(!isAdmin()) return;
+
+  var name = (document.getElementById("stName").value || "").trim();
+  var username = slugUser(document.getElementById("stUser").value);
+  var pin = (document.getElementById("stPin").value || "").trim();
+  var title = (document.getElementById("stTitle").value || "").trim() || "Shop attendant";
+  var roleEl = document.getElementById("stRole");
+  var role = roleEl ? roleEl.value : "attendant";
+  var active = !!document.getElementById("stActive").checked;
+
+  if(!name){ toast("Enter the person's full name.", true); return; }
+  if(!username){ toast("Enter a username using letters or numbers.", true); return; }
+  if(!/^\d{4,8}$/.test(pin)){ toast("PIN must be 4 to 8 numbers.", true); return; }
+
+  var clash = null;
+  (state.staff || []).forEach(function(u){ if(u.username === username && u.id !== id) clash = u; });
+  if(clash){ toast("That username is already used by " + clash.name + ".", true); return; }
+
+  var target = id ? findStaff(id) : null;
+  var isSelf = target && state.session && target.id === state.session.id;
+  if(isSelf) role = target.role;
+
+  var adminsLeft = (state.staff || []).filter(function(u){
+    return u.role === "admin" && u.active !== false && (!target || u.id !== target.id);
+  }).length;
+  if(target && target.role === "admin" && (role !== "admin" || !active) && adminsLeft === 0){
+    toast("Keep at least one administrator account.", true);
+    return;
+  }
+
+  if(target){
+    target.name = name;
+    target.username = username;
+    target.pin = pin;
+    target.title = title;
+    target.role = role;
+    target.active = active;
+    if(isSelf){
+      state.session.name = name;
+      state.session.username = username;
+      state.session.title = title;
+      state.session.role = role;
+    }
+  }else{
+    state.staff.push({ id: newStaffId(), username: username, pin: pin, role: role, name: name, title: title, active: true });
+  }
+
+  save();
+  closeModal();
+  render();
+  toast(target ? "Saved " + name + " (" + username + ")." : "Added " + name + " — username " + username + ".");
+}
+
+function openPinReset(id){
+  if(!isAdmin()){ toast("Only the administrator can reset PINs.", true); return; }
+  var u = findStaff(id);
+  if(!u) return;
+  openModal(
+    '<div class="modal-head"><div><h3>Reset PIN</h3><p>' + esc(u.name) + ' · @' + esc(u.username) + '</p></div>' +
+      '<button class="xbtn" onclick="closeModal()">✕</button></div>' +
+    '<form onsubmit="savePinReset(event,\'' + u.id + '\')">' +
+      '<div class="field"><label>New PIN (4 to 8 numbers)</label><input id="newPin" inputmode="numeric" placeholder="••••" required></div>' +
+      '<div class="field"><label>Repeat the new PIN</label><input id="newPin2" inputmode="numeric" placeholder="••••" required></div>' +
+      '<div class="modal-actions">' +
+        '<button type="button" class="btn" onclick="closeModal()">Cancel</button>' +
+        '<button type="submit" class="btn primary">Save new PIN</button>' +
+      '</div>' +
+    '</form>'
+  );
+}
+
+function savePinReset(ev, id){
+  ev.preventDefault();
+  var a = (document.getElementById("newPin").value || "").trim();
+  var b = (document.getElementById("newPin2").value || "").trim();
+  if(!/^\d{4,8}$/.test(a)){ toast("PIN must be 4 to 8 numbers.", true); return; }
+  if(a !== b){ toast("The two PINs do not match.", true); return; }
+  var u = findStaff(id);
+  if(!u) return;
+  u.pin = a;
+  save();
+  closeModal();
+  render();
+  toast("New PIN saved for " + u.name + ".");
+}
+
+/* ---------------- reports ---------------- */
+var REPORT_TYPES = [
+  ["daily", "Daily sales report", "Cash, MoMo, profit, top sellers and who sold what, for one day."],
+  ["products", "Products", "Stock, buying and selling prices, units sold and profit per product."],
+  ["prices", "Prices", "The full price list: dollar price, cedi price today and margin."],
+  ["sellers", "Sellers", "Who sold what — every sale is tagged with the person who made it."],
+  ["buyers", "Buyers", "Your customers, what they bought and the walk-in total."],
+  ["staff", "Users &amp; access", "Staff accounts, roles, access and sales per account."]
+];
+
+function reportsView(){
+  var cards = REPORT_TYPES.map(function(r){
+    return '<button class="repcard" onclick="openReport(\'' + r[0] + '\')">' +
+      '<strong>' + r[1] + '</strong><span>' + r[2] + '</span><em>Open &amp; print ›</em></button>';
+  }).join("");
+  var m = metrics();
+  var html =
+    '<section class="kpis three">' +
+      kpiCard("Sales recorded", m.count, "All time") +
+      kpiCard("Total taken", fmtGhs(m.revenue), "Margin " + m.margin.toFixed(1) + "%") +
+      kpiCard("People", (state.staff || []).length + " staff", (state.customers || []).length + " customers · " + state.products.length + " products") +
+    '</section>' +
+    '<section class="card">' +
+      '<div class="card-head"><h3>Run a report</h3><span class="hint">Pick the data you need</span></div>' +
+      '<div class="repgrid">' + cards + '</div>' +
+    '</section>' +
+    '<p class="smallnote" style="margin-top:14px">Each report opens on screen with a Print button, so you can keep a copy for the shop file.</p>';
+
+  return {
+    title: "Reports",
+    sub: "Products, prices, sellers, buyers, staff or the daily till report.",
+    html: html
+  };
+}
+
+function reportStamp(){
+  return new Date().toLocaleDateString("en-GB", { day:"2-digit", month:"short", year:"numeric" }) +
+    " · " + new Date().toLocaleTimeString("en-GB", { hour:"2-digit", minute:"2-digit" });
+}
+function reportHead(title, sub){
+  return '<div class="shop"><h3>BLUEKART GH</h3><p>' + esc(title) + '</p></div>' +
+    '<div class="meta"><span>' + esc(sub) + '</span><span>' + reportStamp() + '</span></div>';
+}
+function reportFoot(){
+  return '<div class="stamp">BlueKart Gh · Inventory &amp; Point of Sale · generated by BlueKart POS</div>';
+}
+
+function soldByProduct(){
+  var sold = {};
+  state.sales.forEach(function(sale){
+    sale.items.forEach(function(it){
+      if(!sold[it.pid]) sold[it.pid] = { qty:0, revenue:0, profit:0 };
+      sold[it.pid].qty += it.qty;
+      sold[it.pid].revenue = round2(sold[it.pid].revenue + it.unitGhs * it.qty);
+      sold[it.pid].profit = round2(sold[it.pid].profit + (it.unitGhs - it.costGhs) * it.qty);
+    });
+  });
+  return sold;
+}
+
+function reportProducts(){
+  var sold = soldByProduct();
+  var rows = "", stockCost = 0, stockRetail = 0, revenue = 0, profit = 0, units = 0;
+  state.products.forEach(function(p){
+    var s = sold[p.id] || { qty:0, revenue:0, profit:0 };
+    stockCost = round2(stockCost + productCostGhs(p) * p.stock);
+    stockRetail = round2(stockRetail + productGhs(p) * p.stock);
+    revenue = round2(revenue + s.revenue);
+    profit = round2(profit + s.profit);
+    units += s.qty;
+    rows += '<tr>' +
+      '<td>' + esc(p.name) + '<div class="smallnote">' + esc(p.sku) + ' · ' + esc(p.category) + '</div></td>' +
+      '<td class="num">' + p.stock + '</td>' +
+      '<td class="num">' + fmtGhsPlain(productCostGhs(p)) + '</td>' +
+      '<td class="num">' + fmtGhsPlain(productGhs(p)) + '</td>' +
+      '<td class="num">' + s.qty + '</td>' +
+      '<td class="num">' + fmtGhsPlain(s.revenue) + '</td>' +
+      '<td class="num">' + fmtGhsPlain(s.profit) + '</td>' +
+    '</tr>';
+  });
+
+  return reportHead("Products report", state.products.length + " products") +
+    '<div class="rsum">' +
+      kv("Stock at buying price", fmtGhs(stockCost), true) +
+      kv("Stock at selling price", fmtGhs(stockRetail)) +
+      kv("Units sold (all time)", String(units)) +
+      kv("Sales value", fmtGhs(revenue)) +
+      kv("Gross profit", fmtGhs(profit), true) +
+    '</div>' +
+    '<table><thead><tr><th>Product</th><th class="num">Stock</th><th class="num">Buy</th><th class="num">Sell</th>' +
+      '<th class="num">Sold</th><th class="num">Value</th><th class="num">Profit</th></tr></thead>' +
+      '<tbody>' + rows + '</tbody></table>' +
+    reportFoot();
+}
+
+function reportPrices(){
+  var rows = state.products.map(function(p){
+    return '<tr>' +
+      '<td>' + esc(p.name) + '<div class="smallnote">' + esc(p.sku) + '</div></td>' +
+      '<td class="num">' + fmtUsd(p.costUsd) + '</td>' +
+      '<td class="num">' + fmtUsd(p.priceUsd) + '</td>' +
+      '<td class="num b">' + fmtGhsPlain(productGhs(p)) + '</td>' +
+      '<td class="num">' + fmtGhsPlain(productCostGhs(p)) + '</td>' +
+      '<td class="num">' + productMargin(p).toFixed(0) + '%</td>' +
+    '</tr>';
+  }).join("");
+
+  return reportHead("Price list", "$1 = GH₵ " + fmtGhsPlain(state.rate) + " · rounding " + fmtGhsPlain(state.roundTo)) +
+    '<div class="rsum">' +
+      kv("Dollar rate", "GH₵ " + fmtGhsPlain(state.rate) + " for $1", true) +
+      kv("Products priced", String(state.products.length)) +
+      kv("Cedi prices update", "From the Pricing page, one button") +
+    '</div>' +
+    '<table><thead><tr><th>Product</th><th class="num">Cost $</th><th class="num">Sell $</th>' +
+      '<th class="num">Sell GH₵</th><th class="num">Cost GH₵</th><th class="num">Margin</th></tr></thead>' +
+      '<tbody>' + rows + '</tbody></table>' +
+    reportFoot();
+}
+
+function reportSellers(){
+  var by = salesByStaff();
+  var keys = Object.keys(by).sort(function(a, b){ return by[b].total - by[a].total; });
+  var rows = keys.length ? keys.map(function(k){
+    var s = by[k];
+    return '<tr>' +
+      '<td>' + esc(s.name) + (s.user ? '<div class="smallnote">@' + esc(s.user) + '</div>' : '') + '</td>' +
+      '<td class="num">' + s.count + '</td>' +
+      '<td class="num">' + s.items + '</td>' +
+      '<td class="num">' + fmtGhsPlain(s.total) + '</td>' +
+      '<td class="num">' + fmtGhsPlain(s.profit) + '</td>' +
+      '<td class="num">' + fmtGhsPlain(s.count ? s.total / s.count : 0) + '</td>' +
+      '<td class="num">' + (s.last ? fmtDate(s.last) : '—') + '</td>' +
+    '</tr>';
+  }).join("") : '<tr><td colspan="7"><div class="empty">No sales recorded yet.</div></td></tr>';
+
+  var recent = state.sales.slice(0, 12).map(function(sale){
+    return '<tr>' +
+      '<td>' + esc(sale.no) + '</td>' +
+      '<td>' + fmtDate(sale.at) + '</td>' +
+      '<td>' + esc(sale.cashier || "—") + (sale.cashierUser ? '<div class="smallnote">@' + esc(sale.cashierUser) + '</div>' : '') + '</td>' +
+      '<td class="num">' + fmtGhsPlain(sale.total) + '</td>' +
+    '</tr>';
+  }).join("");
+
+  return reportHead("Sellers report", "Who sold what") +
+    '<table><thead><tr><th>Seller</th><th class="num">Sales</th><th class="num">Items</th><th class="num">Amount</th>' +
+      '<th class="num">Profit</th><th class="num">Average</th><th class="num">Last sale</th></tr></thead>' +
+      '<tbody>' + rows + '</tbody></table>' +
+    '<h4>Latest sales</h4>' +
+    '<table><thead><tr><th>Receipt</th><th>When</th><th>Sold by</th><th class="num">Total</th></tr></thead>' +
+      '<tbody>' + (recent || '<tr><td colspan="4"><div class="empty">No sales yet.</div></td></tr>') + '</tbody></table>' +
+    reportFoot();
+}
+
+function reportBuyers(){
+  var byCust = {};
+  var walkIn = { count:0, total:0 };
+  state.sales.forEach(function(sale){
+    if(!sale.customer){ walkIn.count++; walkIn.total = round2(walkIn.total + sale.total); return; }
+    var key = sale.customer.id || sale.customer.name;
+    if(!byCust[key]) byCust[key] = { name: sale.customer.name, phone: sale.customer.phone || "", count:0, total:0, profit:0, last:0 };
+    var b = byCust[key];
+    b.count++;
+    b.total = round2(b.total + sale.total);
+    b.profit = round2(b.profit + (sale.profit || 0));
+    if((sale.at || 0) > b.last) b.last = sale.at || 0;
+  });
+
+  var list = (state.customers || []).map(function(c){
+    return byCust[c.id] || { name: c.name, phone: c.phone || "", count:0, total:0, profit:0, last:0 };
+  });
+  Object.keys(byCust).forEach(function(k){
+    var hit = list.some(function(c){ return c.name === byCust[k].name; });
+    if(!hit) list.push(byCust[k]);
+  });
+  list.sort(function(a, b){ return b.total - a.total; });
+
+  var rows = list.map(function(c){
+    return '<tr>' +
+      '<td>' + esc(c.name) + (c.phone ? '<div class="smallnote">' + esc(c.phone) + '</div>' : '') + '</td>' +
+      '<td class="num">' + c.count + '</td>' +
+      '<td class="num">' + fmtGhsPlain(c.total) + '</td>' +
+      '<td class="num">' + (c.last ? fmtDate(c.last) : '—') + '</td>' +
+    '</tr>';
+  }).join("") + '<tr>' +
+      '<td><span style="color:#64748b">Walk-in customers</span></td>' +
+      '<td class="num">' + walkIn.count + '</td>' +
+      '<td class="num">' + fmtGhsPlain(walkIn.total) + '</td>' +
+      '<td class="num">—</td>' +
+    '</tr>';
+
+  return reportHead("Buyers report", (state.customers || []).length + " fixed customers") +
+    '<div class="rsum">' +
+      kv("Sales to named customers", fmtGhs(list.reduce(function(a, c){ return a + c.total; }, 0)), true) +
+      kv("Walk-in sales", fmtGhs(walkIn.total)) +
+      kv("Walk-in receipts", String(walkIn.count)) +
+    '</div>' +
+    '<table><thead><tr><th>Buyer</th><th class="num">Sales</th><th class="num">Total spent</th><th class="num">Last purchase</th></tr></thead>' +
+      '<tbody>' + rows + '</tbody></table>' +
+    reportFoot();
+}
+
+function reportStaff(){
+  var totals = salesByStaff();
+  var rows = (state.staff || []).map(function(u){
+    var t = totals[u.username] || { count:0, total:0, profit:0 };
+    return '<tr>' +
+      '<td>' + esc(u.name) + '<div class="smallnote">@' + esc(u.username) + '</div></td>' +
+      '<td>' + (u.role === "admin" ? "Administrator" : "Shop attendant") + '</td>' +
+      '<td>' + (u.active === false ? "No access" : "Can sign in") + '</td>' +
+      '<td class="num">' + t.count + '</td>' +
+      '<td class="num">' + fmtGhsPlain(t.total) + '</td>' +
+      '<td class="num">' + fmtGhsPlain(t.profit) + '</td>' +
+    '</tr>';
+  }).join("");
+
+  return reportHead("Users &amp; access", (state.staff || []).length + " accounts") +
+    '<div class="rsum">' +
+      kv("Staff accounts", String((state.staff || []).length), true) +
+      kv("Administrators", String((state.staff || []).filter(function(u){ return u.role === "admin"; }).length)) +
+      kv("Can sign in", String((state.staff || []).filter(function(u){ return u.active !== false; }).length)) +
+    '</div>' +
+    '<table><thead><tr><th>Person</th><th>Role</th><th>Access</th><th class="num">Sales</th><th class="num">Amount</th><th class="num">Profit</th></tr></thead>' +
+      '<tbody>' + rows + '</tbody></table>' +
+    reportFoot();
+}
+
+function openReport(type){
+  if(!isAdmin()){ toast("Only the administrator can run reports.", true); return; }
+  if(type === "daily"){ openDailyReport(todayKey()); return; }
+
+  var title = "Report", body = "";
+  if(type === "products"){ title = "Products report"; body = reportProducts(); }
+  else if(type === "prices"){ title = "Price list"; body = reportPrices(); }
+  else if(type === "sellers"){ title = "Sellers report"; body = reportSellers(); }
+  else if(type === "buyers"){ title = "Buyers report"; body = reportBuyers(); }
+  else if(type === "staff"){ title = "Users & access"; body = reportStaff(); }
+  else { toast("That report is not available.", true); return; }
+
+  openModal(
+    '<div class="modal-head no-print"><div><h3>' + esc(title) + '</h3>' +
+      '<p>Read it on screen, then print or close.</p></div>' +
+      '<button class="xbtn" onclick="closeModal()">✕</button></div>' +
+    '<div class="receipt report" id="dataReport">' + body + '</div>' +
+    '<div class="modal-actions no-print">' +
+      '<button class="btn" onclick="closeModal()">Close</button>' +
+      '<button class="btn primary" onclick="printReceipt()">Print report</button>' +
+    '</div>', "wide");
+}
+
 /* ---------------- boot ---------------- */
 window.VIEWS = {
   dashboard: dashboardView,
@@ -2410,7 +2934,9 @@ window.VIEWS = {
   inventory: inventoryView,
   customers: customersView,
   pricing: pricingView,
-  sales: salesView
+  sales: salesView,
+  staff: staffView,
+  reports: reportsView
 };
 
 document.addEventListener("keydown", function(e){
@@ -2464,6 +2990,13 @@ window.deleteCustomer = deleteCustomer;
 window.setCustSearch = setCustSearch;
 window.loadStarterCatalogue = loadStarterCatalogue;
 window.closeModal = closeModal;
+window.staffView = staffView;
+window.openStaffModal = openStaffModal;
+window.saveStaff = saveStaff;
+window.openPinReset = openPinReset;
+window.savePinReset = savePinReset;
+window.openReport = openReport;
+window.reportsView = reportsView;
 </script>
 </body>
 </html>
