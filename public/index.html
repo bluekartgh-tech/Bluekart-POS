@@ -347,6 +347,15 @@
   .repcard strong{font-size:14px;letter-spacing:-.2px;color:var(--ink)}
   .repcard span{font-size:12.5px;color:var(--muted);line-height:1.5}
   .repcard em{font-size:11.5px;font-weight:700;color:var(--blue-2);font-style:normal;margin-top:2px}
+  .repfilter{margin-top:12px;border:1px dashed #bfd6f5;background:#f6faff;border-radius:14px;padding:13px}
+  .repfilter-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+  .repfilter-head strong{font-size:13px;letter-spacing:-.2px}
+  .repfilter-btns{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+  .repfilter-row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}
+  .repfilter-row label{display:grid;gap:4px;font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
+  .repfilter-row input,.repfilter-row select{padding:8px 10px;border:1px solid var(--line);border-radius:10px;font:inherit;font-size:13px;background:#fff;color:var(--ink)}
+  .repfilter-row input[type=text]{min-width:170px}
+  .repfilter-note{font-size:11.5px;color:var(--muted);margin-top:9px}
 
   /* modal */
   #modal .overlay{
@@ -2203,7 +2212,8 @@ function setRounding(v){
 
 /* ---------------- sales ---------------- */
 function salesView(){
-  var rows = state.sales.map(function(sale){
+  var list = salesFiltered();
+  var rows = list.map(function(sale){
     var items = sale.items.reduce(function(s, i){ return s + i.qty; }, 0);
     return '<tr>' +
       '<td class="b">' + esc(sale.no) + '</td>' +
@@ -2234,6 +2244,7 @@ function salesView(){
           (isAdmin() ? '<button class="btn sm danger" onclick="clearSales()">Clear history</button>' : '<span class="hint">Newest first</span>') +
         '</div>' +
       '</div>' +
+      salesFilterBar(list.length) +
       '<div class="tablewrap"><table class="data">' +
         '<thead><tr><th>Receipt</th><th>When</th><th>Sold by</th><th class="hide-sm">Paid with</th><th class="hide-sm">Customer</th><th class="num">Items</th><th class="num">Total</th>' +
         (isAdmin() ? '<th class="num">Profit</th>' : '') + '<th></th></tr></thead>' +
@@ -2257,6 +2268,68 @@ function clearSales(){
   toast("Sales history cleared.");
 }
 
+/* ---------------- sales filter ---------------- */
+var SALES_FILTER = { q: "", from: "", to: "", pay: "" };
+
+function salesFilterOn(){
+  return !!(SALES_FILTER.q || SALES_FILTER.from || SALES_FILTER.to || SALES_FILTER.pay);
+}
+function salesFiltered(){
+  var f = SALES_FILTER;
+  var q = (f.q || "").toLowerCase().trim();
+  var start = f.from ? dayBounds(f.from)[0] : 0;
+  var end = f.to ? dayBounds(f.to)[1] : Infinity;
+  return state.sales.filter(function(s){
+    if(s.at < start || s.at >= end) return false;
+    if(f.pay && s.payment !== f.pay) return false;
+    if(!q) return true;
+    var cust = s.customer ? (s.customer.name || "") + " " + (s.customer.phone || "") : "";
+    var hay = [s.no, s.cashier, s.cashierUser, s.payment, cust].join(" ").toLowerCase();
+    return hay.indexOf(q) > -1;
+  });
+}
+function paymentChoices(){
+  var seen = { Cash: true, MoMo: true, Card: true };
+  state.sales.forEach(function(s){ if(s.payment) seen[s.payment] = true; });
+  return Object.keys(seen);
+}
+function salesFilterBar(shown){
+  var m = (state.sales || []).length;
+  var opts = '<option value="">Any</option>' + paymentChoices().map(function(p){
+    return '<option value="' + esc(p) + '"' + (SALES_FILTER.pay === p ? ' selected' : '') + '>' + esc(p) + '</option>';
+  }).join("");
+  return '<div class="repfilter no-print" style="margin-top:0;margin-bottom:14px">' +
+    '<div class="repfilter-row">' +
+      '<label>Find<input id="sfltQ" type="text" value="' + esc(SALES_FILTER.q) + '" placeholder="Receipt, customer or staff"></label>' +
+      '<label>From<input id="sfltFrom" type="date" value="' + esc(SALES_FILTER.from) + '" max="' + todayKey() + '"></label>' +
+      '<label>To<input id="sfltTo" type="date" value="' + esc(SALES_FILTER.to) + '" max="' + todayKey() + '"></label>' +
+      '<label>Paid with<select id="sfltPay">' + opts + '</select></label>' +
+      '<button class="btn sm primary" onclick="applySalesFilter()">Filter</button>' +
+      '<button class="btn sm" onclick="resetSalesFilter()">Show all</button>' +
+    '</div>' +
+    '<p class="repfilter-note">Showing ' + shown + ' of ' + m + ' receipt' + (m === 1 ? '' : 's') +
+      (salesFilterOn() ? ' \u00b7 filter on' : ' \u00b7 every record') + '</p>' +
+  '</div>';
+}
+function applySalesFilter(){
+  var q = document.getElementById("sfltQ");
+  var from = document.getElementById("sfltFrom");
+  var to = document.getElementById("sfltTo");
+  var pay = document.getElementById("sfltPay");
+  var f = from ? from.value : "", t = to ? to.value : "";
+  if(f && t && f > t){ toast("The start date is after the end date.", true); return; }
+  SALES_FILTER = { q: q ? q.value.trim() : "", from: f, to: t, pay: pay ? pay.value : "" };
+  renderView();
+  if(state.view === "sales"){
+    var n = salesFiltered().length;
+    toast(salesFilterOn() ? "Filter on \u00b7 " + n + " receipt" + (n === 1 ? "" : "s") : "Showing every receipt.");
+  }
+}
+function resetSalesFilter(){
+  SALES_FILTER = { q: "", from: "", to: "", pay: "" };
+  renderView();
+}
+
 /* ---------------- daily report (till close) ---------------- */
 function dayKey(ts){
   var d = new Date(ts);
@@ -2274,9 +2347,7 @@ function dayTitle(key){
     { weekday:"long", day:"2-digit", month:"long", year:"numeric" });
 }
 
-function dailyFigures(key){
-  var b = dayBounds(key);
-  var todays = state.sales.filter(function(s){ return s.at >= b[0] && s.at < b[1]; });
+function tallySales(todays){
   var total = 0, cost = 0, items = 0;
   var pay = { Cash: 0, MoMo: 0, Card: 0 };
   var payCount = { Cash: 0, MoMo: 0, Card: 0 };
@@ -2322,6 +2393,11 @@ function dailyFigures(key){
     pay: pay, payCount: payCount, top: top,
     rateList: Object.keys(rates)
   };
+}
+
+function dailyFigures(key){
+  var b = dayBounds(key);
+  return tallySales(state.sales.filter(function(s){ return s.at >= b[0] && s.at < b[1]; }));
 }
 
 function kv(label, value, strong){
@@ -2489,9 +2565,9 @@ function sessionStaffId(){
   return "";
 }
 
-function salesByStaff(){
+function salesByStaff(list){
   var by = {};
-  state.sales.forEach(function(sale){
+  (list || state.sales).forEach(function(sale){
     var key = sale.cashierUser || sale.cashier || "unknown";
     if(!by[key]) by[key] = { name: sale.cashier || key, user: sale.cashierUser || "", count:0, total:0, profit:0, items:0, last:0 };
     var b = by[key];
@@ -2679,6 +2755,7 @@ function savePinReset(ev, id){
 
 /* ---------------- reports ---------------- */
 var REPORT_TYPES = [
+  ["period", "Sales for a period", "Cash, MoMo, profit and sellers between any two dates."],
   ["daily", "Daily sales report", "Cash, MoMo, profit, top sellers and who sold what, for one day."],
   ["products", "Products", "Stock, buying and selling prices, units sold and profit per product."],
   ["prices", "Prices", "The full price list: dollar price, cedi price today and margin."],
@@ -2687,27 +2764,95 @@ var REPORT_TYPES = [
   ["staff", "Users &amp; access", "Staff accounts, roles, access and sales per account."]
 ];
 
+var REPORT_RANGE = { from: "", to: "" };
+var CURRENT_REPORT = "";
+
+function reportRangeOn(){ return !!(REPORT_RANGE.from || REPORT_RANGE.to); }
+function reportSales(){
+  if(!reportRangeOn()) return state.sales;
+  var start = REPORT_RANGE.from ? dayBounds(REPORT_RANGE.from)[0] : 0;
+  var end = REPORT_RANGE.to ? dayBounds(REPORT_RANGE.to)[1] : Infinity;
+  return state.sales.filter(function(s){ return s.at >= start && s.at < end; });
+}
+function shortDay(key){
+  return new Date(dayBounds(key)[0]).toLocaleDateString("en-GB", { day:"2-digit", month:"short", year:"numeric" });
+}
+function reportRangeText(){
+  if(!reportRangeOn()) return "All records";
+  if(REPORT_RANGE.from && REPORT_RANGE.from === REPORT_RANGE.to) return shortDay(REPORT_RANGE.from);
+  var a = REPORT_RANGE.from ? shortDay(REPORT_RANGE.from) : "First sale";
+  var b = REPORT_RANGE.to ? shortDay(REPORT_RANGE.to) : "Today";
+  return a + " to " + b;
+}
+function applyReportRange(from, to, type){
+  from = (from || "").trim();
+  to = (to || "").trim();
+  if(from && !/^\d{4}-\d{2}-\d{2}$/.test(from)){ toast("Pick a valid start date.", true); return; }
+  if(to && !/^\d{4}-\d{2}-\d{2}$/.test(to)){ toast("Pick a valid end date.", true); return; }
+  if(from && to && from > to){ toast("The start date is after the end date.", true); return; }
+  REPORT_RANGE.from = from;
+  REPORT_RANGE.to = to;
+  if(type){ openReport(type); } else { renderView(); }
+  toast("Reports limited to " + reportRangeText() + ".");
+}
+function setReportPreset(kind, type){
+  var from = "", to = todayKey();
+  if(kind === "today"){ from = todayKey(); }
+  else if(kind === "week"){ var d = new Date(); d.setDate(d.getDate() - 6); from = dayKey(d.getTime()); }
+  else if(kind === "month30"){ var d2 = new Date(); d2.setDate(d2.getDate() - 29); from = dayKey(d2.getTime()); }
+  else if(kind === "month"){ var d3 = new Date(); d3.setDate(1); from = dayKey(d3.getTime()); }
+  else { from = ""; to = ""; }
+  REPORT_RANGE.from = from;
+  REPORT_RANGE.to = to;
+  if(type){ openReport(type); } else { renderView(); }
+}
+function reportFilterBar(prefix, type){
+  var t = type ? ",'" + type + "'" : "";
+  return '<div class="repfilter">' +
+    '<div class="repfilter-head"><strong>Date range</strong>' +
+      '<span class="pillx ' + (reportRangeOn() ? "ok" : "muted") + '">' + esc(reportRangeText()) + '</span>' +
+      '<div class="repfilter-btns">' +
+        '<button class="btn sm" onclick="setReportPreset(\'today\'' + t + ')">Today</button>' +
+        '<button class="btn sm" onclick="setReportPreset(\'week\'' + t + ')">7 days</button>' +
+        '<button class="btn sm" onclick="setReportPreset(\'month30\'' + t + ')">30 days</button>' +
+        '<button class="btn sm" onclick="setReportPreset(\'month\'' + t + ')">This month</button>' +
+        '<button class="btn sm" onclick="setReportPreset(\'all\'' + t + ')">All records</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="repfilter-row">' +
+      '<label>From<input id="' + prefix + 'From" type="date" value="' + REPORT_RANGE.from + '" max="' + todayKey() + '"></label>' +
+      '<label>To<input id="' + prefix + 'To" type="date" value="' + REPORT_RANGE.to + '" max="' + todayKey() + '"></label>' +
+      '<button class="btn sm primary" onclick="applyReportRange(document.getElementById(\'' + prefix + 'From\').value, document.getElementById(\'' + prefix + 'To\').value' + t + ')">Filter</button>' +
+    '</div>' +
+    '<p class="repfilter-note">This range is used by every report below. Leave both dates empty to see all records.</p>' +
+  '</div>';
+}
+
 function reportsView(){
+  var list = reportSales();
   var cards = REPORT_TYPES.map(function(r){
     return '<button class="repcard" onclick="openReport(\'' + r[0] + '\')">' +
       '<strong>' + r[1] + '</strong><span>' + r[2] + '</span><em>Open &amp; print ›</em></button>';
   }).join("");
   var m = metrics();
+  var rangeTotal = round2(list.reduce(function(s, x){ return s + x.total; }, 0));
+  var rangeProfit = round2(list.reduce(function(s, x){ return s + x.profit; }, 0));
   var html =
     '<section class="kpis three">' +
-      kpiCard("Sales recorded", m.count, "All time") +
-      kpiCard("Total taken", fmtGhs(m.revenue), "Margin " + m.margin.toFixed(1) + "%") +
-      kpiCard("People", (state.staff || []).length + " staff", (state.customers || []).length + " customers · " + state.products.length + " products") +
+      kpiCard("Sales in range", list.length, reportRangeText()) +
+      kpiCard("Taken in range", fmtGhs(rangeTotal), "Profit " + fmtGhs(rangeProfit)) +
+      kpiCard("All time", fmtGhs(m.revenue), m.count + " sales · " + (state.staff || []).length + " staff") +
     '</section>' +
     '<section class="card">' +
-      '<div class="card-head"><h3>Run a report</h3><span class="hint">Pick the data you need</span></div>' +
-      '<div class="repgrid">' + cards + '</div>' +
+      '<div class="card-head"><h3>Run a report</h3><span class="hint">Pick a date range, then the data</span></div>' +
+      reportFilterBar("rpt", "") +
+      '<div class="repgrid" style="margin-top:14px">' + cards + '</div>' +
     '</section>' +
     '<p class="smallnote" style="margin-top:14px">Each report opens on screen with a Print button, so you can keep a copy for the shop file.</p>';
 
   return {
     title: "Reports",
-    sub: "Products, prices, sellers, buyers, staff or the daily till report.",
+    sub: "Any date range — products, prices, sellers, buyers, users or the till.",
     html: html
   };
 }
@@ -2716,17 +2861,20 @@ function reportStamp(){
   return new Date().toLocaleDateString("en-GB", { day:"2-digit", month:"short", year:"numeric" }) +
     " · " + new Date().toLocaleTimeString("en-GB", { hour:"2-digit", minute:"2-digit" });
 }
-function reportHead(title, sub){
+function reportHead(title, sub, noRange){
+  var n = reportSales().length;
   return '<div class="shop"><h3>BLUEKART GH</h3><p>' + esc(title) + '</p></div>' +
-    '<div class="meta"><span>' + esc(sub) + '</span><span>' + reportStamp() + '</span></div>';
+    '<div class="meta"><span>' + esc(sub) + '</span><span>' + reportStamp() + '</span></div>' +
+    (noRange ? '' : '<div class="meta"><span>Period: ' + esc(reportRangeText()) + '</span>' +
+      '<span>' + n + ' sale' + (n === 1 ? '' : 's') + ' in this range</span></div>');
 }
 function reportFoot(){
   return '<div class="stamp">BlueKart Gh · Inventory &amp; Point of Sale · generated by BlueKart POS</div>';
 }
 
-function soldByProduct(){
+function soldByProduct(list){
   var sold = {};
-  state.sales.forEach(function(sale){
+  (list || reportSales()).forEach(function(sale){
     sale.items.forEach(function(it){
       if(!sold[it.pid]) sold[it.pid] = { qty:0, revenue:0, profit:0 };
       sold[it.pid].qty += it.qty;
@@ -2762,7 +2910,7 @@ function reportProducts(){
     '<div class="rsum">' +
       kv("Stock at buying price", fmtGhs(stockCost), true) +
       kv("Stock at selling price", fmtGhs(stockRetail)) +
-      kv("Units sold (all time)", String(units)) +
+      kv("Units sold in range", String(units)) +
       kv("Sales value", fmtGhs(revenue)) +
       kv("Gross profit", fmtGhs(profit), true) +
     '</div>' +
@@ -2784,7 +2932,7 @@ function reportPrices(){
     '</tr>';
   }).join("");
 
-  return reportHead("Price list", "$1 = GH₵ " + fmtGhsPlain(state.rate) + " · rounding " + fmtGhsPlain(state.roundTo)) +
+  return reportHead("Price list", "$1 = GH₵ " + fmtGhsPlain(state.rate) + " · rounding " + fmtGhsPlain(state.roundTo), true) +
     '<div class="rsum">' +
       kv("Dollar rate", "GH₵ " + fmtGhsPlain(state.rate) + " for $1", true) +
       kv("Products priced", String(state.products.length)) +
@@ -2797,7 +2945,7 @@ function reportPrices(){
 }
 
 function reportSellers(){
-  var by = salesByStaff();
+  var by = salesByStaff(reportSales());
   var keys = Object.keys(by).sort(function(a, b){ return by[b].total - by[a].total; });
   var rows = keys.length ? keys.map(function(k){
     var s = by[k];
@@ -2812,7 +2960,7 @@ function reportSellers(){
     '</tr>';
   }).join("") : '<tr><td colspan="7"><div class="empty">No sales recorded yet.</div></td></tr>';
 
-  var recent = state.sales.slice(0, 12).map(function(sale){
+  var recent = reportSales().slice(0, 12).map(function(sale){
     return '<tr>' +
       '<td>' + esc(sale.no) + '</td>' +
       '<td>' + fmtDate(sale.at) + '</td>' +
@@ -2834,7 +2982,7 @@ function reportSellers(){
 function reportBuyers(){
   var byCust = {};
   var walkIn = { count:0, total:0 };
-  state.sales.forEach(function(sale){
+  reportSales().forEach(function(sale){
     if(!sale.customer){ walkIn.count++; walkIn.total = round2(walkIn.total + sale.total); return; }
     var key = sale.customer.id || sale.customer.name;
     if(!byCust[key]) byCust[key] = { name: sale.customer.name, phone: sale.customer.phone || "", count:0, total:0, profit:0, last:0 };
@@ -2880,7 +3028,7 @@ function reportBuyers(){
 }
 
 function reportStaff(){
-  var totals = salesByStaff();
+  var totals = salesByStaff(reportSales());
   var rows = (state.staff || []).map(function(u){
     var t = totals[u.username] || { count:0, total:0, profit:0 };
     return '<tr>' +
@@ -2904,12 +3052,67 @@ function reportStaff(){
     reportFoot();
 }
 
+function reportPeriod(){
+  var f = tallySales(reportSales());
+  var admin = isAdmin();
+
+  var payRows = [
+    ["Cash in drawer", f.pay.Cash || 0, f.payCount.Cash || 0],
+    ["Mobile money (MoMo)", f.pay.MoMo || 0, f.payCount.MoMo || 0]
+  ];
+  Object.keys(f.pay).forEach(function(p){
+    if(["Cash", "MoMo"].indexOf(p) === -1 && f.pay[p] > 0) payRows.push([p, f.pay[p], f.payCount[p] || 0]);
+  });
+  var payTable = payRows.map(function(row){
+    return '<tr><td>' + esc(row[0]) + '</td><td class="num">' + row[2] + '</td>' +
+      '<td class="num b">' + fmtGhsPlain(row[1]) + '</td></tr>';
+  }).join("");
+
+  var topRows = f.top.length ? f.top.slice(0, 15).map(function(t, i){
+    return '<tr><td>' + (i + 1) + '</td><td>' + esc(t.name) + '</td>' +
+      '<td class="num">' + t.qty + '</td><td class="num">' + fmtGhsPlain(t.revenue) + '</td>' +
+      (admin ? '<td class="num">' + fmtGhsPlain(t.profit) + '</td>' : '') + '</tr>';
+  }).join("") : '<tr><td colspan="' + (admin ? 5 : 4) + '"><div class="empty">No sales in this range.</div></td></tr>';
+
+  var sellerRows = f.sellers.length ? f.sellers.map(function(st){
+    return '<tr><td>' + esc(st.name) + (st.user ? '<div class="smallnote">@' + esc(st.user) + '</div>' : '') + '</td>' +
+      '<td class="num">' + st.count + '</td><td class="num">' + st.items + '</td>' +
+      '<td class="num">' + fmtGhsPlain(st.total) + '</td>' +
+      (admin ? '<td class="num">' + fmtGhsPlain(st.profit) + '</td>' : '') + '</tr>';
+  }).join("") : '<tr><td colspan="' + (admin ? 5 : 4) + '"><div class="empty">No sales in this range.</div></td></tr>';
+
+  var summary = kv("Sales made", String(f.count)) +
+    kv("Items sold", String(f.items)) +
+    kv("Total taken", fmtGhs(f.total), true) +
+    kv("Average basket", fmtGhs(f.count ? f.total / f.count : 0));
+  if(admin){
+    summary += kv("Cost of goods", fmtGhs(f.cost)) +
+      kv("Gross profit", fmtGhs(f.profit), true) +
+      kv("Profit margin", f.margin.toFixed(1) + "%");
+  }
+
+  return reportHead("Sales report for a period", "Every receipt between the chosen dates") +
+    '<h4>Summary</h4><div class="rsum">' + summary + '</div>' +
+    '<h4>How they paid</h4>' +
+    '<table><thead><tr><th>Method</th><th class="num">Sales</th><th class="num">Amount</th></tr></thead>' +
+      '<tbody>' + payTable + '</tbody></table>' +
+    '<h4>Top products</h4>' +
+    '<table><thead><tr><th>#</th><th>Item</th><th class="num">Units</th><th class="num">Amount</th>' +
+      (admin ? '<th class="num">Profit</th>' : '') + '</tr></thead><tbody>' + topRows + '</tbody></table>' +
+    '<h4>Sold by</h4>' +
+    '<table><thead><tr><th>Staff</th><th class="num">Sales</th><th class="num">Items</th><th class="num">Amount</th>' +
+      (admin ? '<th class="num">Profit</th>' : '') + '</tr></thead><tbody>' + sellerRows + '</tbody></table>' +
+    reportFoot();
+}
+
 function openReport(type){
   if(!isAdmin()){ toast("Only the administrator can run reports.", true); return; }
   if(type === "daily"){ openDailyReport(todayKey()); return; }
+  CURRENT_REPORT = type;
 
   var title = "Report", body = "";
-  if(type === "products"){ title = "Products report"; body = reportProducts(); }
+  if(type === "period"){ title = "Sales for a period"; body = reportPeriod(); }
+  else if(type === "products"){ title = "Products report"; body = reportProducts(); }
   else if(type === "prices"){ title = "Price list"; body = reportPrices(); }
   else if(type === "sellers"){ title = "Sellers report"; body = reportSellers(); }
   else if(type === "buyers"){ title = "Buyers report"; body = reportBuyers(); }
@@ -2918,9 +3121,10 @@ function openReport(type){
 
   openModal(
     '<div class="modal-head no-print"><div><h3>' + esc(title) + '</h3>' +
-      '<p>Read it on screen, then print or close.</p></div>' +
+      '<p>Pick a date range, read it on screen, then print or close.</p></div>' +
       '<button class="xbtn" onclick="closeModal()">✕</button></div>' +
-    '<div class="receipt report" id="dataReport">' + body + '</div>' +
+    '<div class="no-print">' + reportFilterBar("rep", type) + '</div>' +
+    '<div class="receipt report" id="dataReport" style="margin-top:14px">' + body + '</div>' +
     '<div class="modal-actions no-print">' +
       '<button class="btn" onclick="closeModal()">Close</button>' +
       '<button class="btn primary" onclick="printReceipt()">Print report</button>' +
@@ -2996,6 +3200,10 @@ window.saveStaff = saveStaff;
 window.openPinReset = openPinReset;
 window.savePinReset = savePinReset;
 window.openReport = openReport;
+window.applyReportRange = applyReportRange;
+window.setReportPreset = setReportPreset;
+window.applySalesFilter = applySalesFilter;
+window.resetSalesFilter = resetSalesFilter;
 window.reportsView = reportsView;
 </script>
 </body>
