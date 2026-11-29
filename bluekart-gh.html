@@ -133,6 +133,15 @@
     border-radius:11px;padding:9px 11px;font-size:12.5px;color:#d8e6ff;text-align:center;
   }
   .ratechip b{color:#fff}
+  .syncchip{
+    display:inline-flex;align-items:center;gap:7px;justify-content:center;
+    background:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.14);
+    border-radius:11px;padding:8px 11px;font-size:11.5px;color:#c9dcff;
+  }
+  .syncchip .dot{width:7px;height:7px;border-radius:50%;background:#f59e0b;flex:none}
+  .syncchip.on .dot{background:#34d399}
+  .syncchip.off{color:#b8c8e4}
+  .syncchip.off .dot{background:#94a3b8}
   .who{display:flex;align-items:center;gap:10px;padding:0 2px}
   .avatar{
     width:34px;height:34px;border-radius:50%;background:#1e57d6;color:#fff;
@@ -613,15 +622,7 @@ function loadState(){
   try{
     var raw = localStorage.getItem(STORE_KEY);
     if(raw){
-      var s = JSON.parse(raw);
-      var base = {
-        rate:15.6, roundTo:0.01, rateHistory:[], products:[], sales:[], cart:[],
-        customers:[], customerId:null, discount:{ type:"percent", value:0 },
-        custSearch:"", cseq:0,
-        tendered:0, payment:"Cash", view:"dashboard", session:null,
-        seq:18, receiptSeq:1000, search:"", invSearch:"", category:"All"
-      };
-      for(var k in base){ if(!(k in s)) s[k] = base[k]; }
+      var s = fillDefaults(JSON.parse(raw));
       return s;
     }
   }catch(e){ /* ignore corrupt storage */ }
@@ -648,8 +649,214 @@ function loadState(){
   return s2;
 }
 
-function save(){
+function saveLocal(){
   try{ localStorage.setItem(STORE_KEY, JSON.stringify(state)); }catch(e){}
+}
+
+function save(){
+  state.updatedAt = Date.now();
+  saveLocal();
+  cloudSchedule();
+}
+
+/* ---------------- shared shop database ----------------
+   Every phone, tablet and computer in the shop reads and writes the same
+   central database (served by /api/state). This browser also keeps a copy
+   in localStorage so the app still opens and sells when offline. */
+var CLOUD = { rev:0, online:false, busy:false, lastSync:0, timer:null, applying:false };
+
+function cloudReady(){
+  return typeof fetch === "function" && (location.protocol === "http:" || location.protocol === "https:");
+}
+function cloudStatus(){
+  if(CLOUD.busy) return "Saving\u2026";
+  if(!CLOUD.online) return "Saved on this device";
+  return "Synced \u00b7 all devices";
+}
+function cloudBadge(){
+  return '<div id="syncChip" class="syncchip ' + (CLOUD.online ? "on" : "off") + '">' +
+    '<span class="dot"></span>' + cloudStatus() + '</div>';
+}
+function refreshSyncChip(){
+  var el = document.getElementById("syncChip");
+  if(!el) return;
+  el.className = "syncchip " + (CLOUD.online ? "on" : "off");
+  el.innerHTML = '<span class="dot"></span>' + cloudStatus();
+}
+
+function cloudGet(){
+  return fetch("/api/state", { cache:"no-store", headers:{ "accept":"application/json" } })
+    .then(function(r){ return r.json(); })
+    .then(function(d){ return (d && d.ok) ? d : null; })
+    .catch(function(){ return null; });
+}
+
+function cloudPut(payload, baseRev, force){
+  return fetch("/api/state", {
+    method: "PUT",
+    headers: { "content-type":"application/json", "accept":"application/json" },
+    body: JSON.stringify({ payload: payload, baseRev: baseRev, force: !!force })
+  }).then(function(r){
+    return r.json()
+      .then(function(d){ return { status: r.status, body: d }; })
+      .catch(function(){ return { status: r.status, body: null }; });
+  });
+}
+
+/* What leaves this device: no login session, no half-filled basket. */
+function cloudSnapshot(){
+  var copy = JSON.parse(JSON.stringify(state));
+  copy.session = null;
+  copy.cart = [];
+  copy.tendered = 0;
+  copy.view = "dashboard";
+  return copy;
+}
+
+function unionBy(a, b, keyFn){
+  var out = [], seen = {};
+  a.concat(b).forEach(function(item){
+    if(!item) return;
+    var k = String(keyFn(item));
+    if(seen[k]) return;
+    seen[k] = true;
+    out.push(item);
+  });
+  return out;
+}
+
+/* Two devices saved at once: keep the newer record, and never lose a sale. */
+function mergeShared(local, remote){
+  if(!remote || typeof remote !== "object") return local;
+  var aAt = Number(local.updatedAt) || 0;
+  var bAt = Number(remote.updatedAt) || 0;
+  var newer = aAt >= bAt ? local : remote;
+  var older = newer === local ? remote : local;
+  var out = JSON.parse(JSON.stringify(newer));
+
+  out.sales = unionBy(newer.sales || [], older.sales || [], function(s){ return s.no || (s.at + "-" + (s.total || 0)); })
+    .sort(function(x, y){ return (x.at || 0) - (y.at || 0); });
+  out.customers = unionBy(newer.customers || [], older.customers || [], function(c){ return c.id || c.name; });
+  out.products = unionBy(newer.products || [], older.products || [], function(p){ return p.id || p.sku; });
+  out.rateHistory = unionBy(newer.rateHistory || [], older.rateHistory || [], function(r){ return r.at; });
+  out.updatedAt = Math.max(aAt, bAt);
+  return out;
+}
+
+function fillDefaults(s){
+  var base = {
+    rate:15.6, roundTo:0.01, rateHistory:[], products:[], sales:[], cart:[],
+    customers:[], customerId:null, discount:{ type:"percent", value:0 },
+    custSearch:"", cseq:0, tendered:0, payment:"Cash", view:"dashboard", session:null,
+    seq:18, receiptSeq:1000, search:"", invSearch:"", category:"All", updatedAt:0
+  };
+  for(var k in base){ if(!(k in s)) s[k] = base[k]; }
+  return s;
+}
+
+function cloudApply(remote){
+  CLOUD.applying = true;
+  var merged = fillDefaults(mergeShared(state, remote));
+  merged.session = state.session;
+  merged.cart = state.cart || [];
+  merged.tendered = state.tendered || 0;
+  merged.view = state.view || "dashboard";
+  merged.search = state.search || "";
+  merged.invSearch = state.invSearch || "";
+  merged.category = state.category || "All";
+  merged.custSearch = state.custSearch || "";
+  state = merged;
+  saveLocal();
+  CLOUD.applying = false;
+  var m = document.getElementById("modal");
+  var modalOpen = m && m.innerHTML.trim() !== "";
+  if(!modalOpen) render();
+  refreshSyncChip();
+}
+
+function cloudSchedule(){
+  if(CLOUD.applying) return;
+  clearTimeout(CLOUD.timer);
+  CLOUD.timer = setTimeout(cloudPush, 500);
+}
+
+function cloudPush(){
+  if(!cloudReady()){ CLOUD.online = false; refreshSyncChip(); return; }
+  if(CLOUD.busy){ cloudSchedule(); return; }
+  CLOUD.busy = true;
+  refreshSyncChip();
+
+  cloudPut(cloudSnapshot(), CLOUD.rev, false).then(function(res){
+    if(res.status === 409 && res.body && res.body.conflict){
+      CLOUD.rev = Number(res.body.rev) || 0;
+      var remote = res.body.payload || null;
+      var merged = fillDefaults(mergeShared(state, remote));
+      merged.session = state.session;
+      merged.cart = state.cart || [];
+      merged.tendered = state.tendered || 0;
+      state = merged;
+      saveLocal();
+      return cloudPut(cloudSnapshot(), CLOUD.rev, true).then(function(r2){
+        CLOUD.busy = false;
+        if(r2.status === 200 && r2.body && r2.body.ok){
+          CLOUD.rev = r2.body.rev; CLOUD.online = true; CLOUD.lastSync = Date.now();
+        }
+        refreshSyncChip();
+      });
+    }
+
+    CLOUD.busy = false;
+    if(res.status === 200 && res.body && res.body.ok){
+      CLOUD.rev = res.body.rev;
+      CLOUD.online = true;
+      CLOUD.lastSync = Date.now();
+    }else{
+      CLOUD.online = false;
+    }
+    refreshSyncChip();
+  }).catch(function(){
+    CLOUD.busy = false;
+    CLOUD.online = false;
+    refreshSyncChip();
+  });
+}
+
+function cloudRefresh(initial){
+  if(!cloudReady()) return Promise.resolve(false);
+  return cloudGet().then(function(d){
+    if(!d){ CLOUD.online = false; refreshSyncChip(); return false; }
+
+    if(!d.exists || !d.payload){
+      CLOUD.online = true;
+      CLOUD.rev = 0;
+      if(state.updatedAt) cloudSchedule();   /* first device joins with the shop's existing data */
+      refreshSyncChip();
+      return false;
+    }
+
+    var remote = d.payload;
+    var localAt = Number(state.updatedAt) || 0;
+    var remoteAt = Number(remote.updatedAt) || Number(d.updatedAt) || 0;
+
+    if(remoteAt > localAt){
+      cloudApply(remote);
+      CLOUD.rev = Number(d.rev) || 0;
+      CLOUD.online = true;
+      CLOUD.lastSync = Date.now();
+      if(!initial) toast("Updated from another device");
+      return true;
+    }
+
+    CLOUD.online = true;
+    CLOUD.rev = Number(d.rev) || 0;
+    if(!initial && localAt > remoteAt) cloudSchedule();
+    refreshSyncChip();
+    return false;
+  }).catch(function(){
+    CLOUD.online = false;
+    refreshSyncChip();
+    return false;
+  });
 }
 
 function findProduct(id){
@@ -899,6 +1106,7 @@ function shell(){
       '<div class="brand"><div class="logo">B</div><div><strong>BlueKart <span>Gh</span></strong><small>Inventory · POS</small></div></div>' +
       '<nav class="nav">' + navHtml + '</nav>' +
       '<div class="sidebar-foot">' +
+        cloudBadge() +
         '<div class="ratechip">$1 = <b>GH₵ ' + fmtGhsPlain(state.rate) + '</b></div>' +
         '<div class="who"><div class="avatar">' + esc(initials(s.name)) + '</div><div><strong>' + esc(s.name) + '</strong><span>' + esc(s.title) + '</span></div></div>' +
         '<button class="btn ghost sm" onclick="logout()">Sign out</button>' +
@@ -935,7 +1143,7 @@ function loginView(){
         '<div class="brand"><div class="logo">B</div><div><strong>BlueKart <span>Gh</span></strong></div></div>' +
         '<div>' +
           '<h2>One shop, one place for stock, sales and prices.</h2>' +
-          '<p>Fixed staff accounts. No sign up, no internet needed — everything stays on this device.</p>' +
+          '<p>No sign up \u2014 fixed staff accounts. Stock, prices and sales are shared with the shop\'s other phones and tablets.</p>' +
           '<ul>' +
             '<li><span class="dot">▸</span><span><b>Daily dollar rate</b> — set $1 once and every cedi price updates.</span></li>' +
             '<li><span class="dot">▸</span><span><b>Sell in seconds</b> — basket, change, MoMo or cash, printed receipt.</span></li>' +
@@ -2202,6 +2410,11 @@ document.addEventListener("keydown", function(e){
 });
 
 render();
+cloudRefresh(true);
+setInterval(function(){ if(!CLOUD.busy) cloudRefresh(false); }, 20000);
+document.addEventListener("visibilitychange", function(){
+  if(document.visibilityState === "visible" && !CLOUD.busy) cloudRefresh(false);
+});
 
 /* Make helpers reachable from inline handlers on the page. */
 window.fillLogin = fillLogin;
