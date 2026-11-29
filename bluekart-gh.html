@@ -838,6 +838,14 @@ function cloudRefresh(initial){
     var localAt = Number(state.updatedAt) || 0;
     var remoteAt = Number(remote.updatedAt) || Number(d.updatedAt) || 0;
 
+    /* Nothing actually changed: stay quiet instead of redrawing the screen. */
+    if(JSON.stringify(cloudSnapshot()) === JSON.stringify(remote)){
+      CLOUD.online = true;
+      CLOUD.rev = Number(d.rev) || 0;
+      refreshSyncChip();
+      return false;
+    }
+
     if(remoteAt > localAt){
       cloudApply(remote);
       CLOUD.rev = Number(d.rev) || 0;
